@@ -59,8 +59,21 @@ class ScreenOverlay(QWidget):
         self.setMouseTracking(True)
         self.setGeometry(frozen.screen.geometry())
 
+        # Opaque full repaints: no background erase between frames (flicker).
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
+        dpr = self._image.width() / max(1, self.width())
         self._pixmap = QPixmap.fromImage(self._image)
-        self._pixmap.setDevicePixelRatio(self._image.width() / max(1, self.width()))
+        self._pixmap.setDevicePixelRatio(dpr)
+        # The dimmed backdrop is rendered once, not on every mouse move.
+        self._dimmed = QPixmap(self._pixmap.size())
+        self._dimmed.setDevicePixelRatio(dpr)
+        dim_painter = QPainter(self._dimmed)
+        dim_painter.drawPixmap(0, 0, self._pixmap)
+        dim_painter.fillRect(QRect(QPoint(0, 0), self._pixmap.deviceIndependentSize().toSize()), _DIM)
+        dim_painter.end()
+        self._dirty = QRect()  # last painted selection + label, for partial updates
 
     @property
     def full_image(self) -> QImage:
@@ -90,8 +103,8 @@ class ScreenOverlay(QWidget):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
-        painter.drawPixmap(0, 0, self._pixmap)
-        painter.fillRect(self.rect(), _DIM)
+        painter.setClipRegion(event.region())
+        painter.drawPixmap(0, 0, self._dimmed)
         if self._held:
             return
 
@@ -106,7 +119,13 @@ class ScreenOverlay(QWidget):
             round(rect.width() * sx),
             round(rect.height() * sy),
         )
-        painter.drawImage(rect, self._image, source)
+        # Same pixmap + same transform as the dimmed backdrop, just clipped to
+        # the selection: at fractional scaling (e.g. 125%) a separately scaled
+        # crop rounds differently each frame and the inside jitters.
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        painter.drawPixmap(0, 0, self._pixmap)
+        painter.restore()
         painter.setPen(QPen(_BORDER, 1.5))
         painter.drawRect(rect.adjusted(0, 0, -1, -1))
         self._draw_dimensions(painter, source)
@@ -129,6 +148,19 @@ class ScreenOverlay(QWidget):
         painter.setPen(_LABEL_FG)
         painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
+    def _label_rect(self) -> QRect:
+        # Generous box around where the size label can land (any side of the cursor).
+        return QRect(self._current - QPoint(160, 60), self._current + QPoint(200, 60))
+
+    def _refresh(self) -> None:
+        """Repaint only what changed: the old and new selection + label."""
+        rect = self._selection_rect()
+        area = QRect()
+        if rect is not None:
+            area = rect.adjusted(-3, -3, 3, 3).united(self._label_rect())
+        self.update(self._dirty.united(area))
+        self._dirty = area
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if self._held:
             self.clicked_while_held.emit()
@@ -136,14 +168,14 @@ class ScreenOverlay(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self._origin = event.position().toPoint()
             self._current = self._origin
-            self.update()
+            self._refresh()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._held:
             return
         self._current = event.position().toPoint()
         if self._origin is not None:
-            self.update()
+            self._refresh()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._held or event.button() != Qt.MouseButton.LeftButton or self._origin is None:
@@ -153,7 +185,7 @@ class ScreenOverlay(QWidget):
         if rect is not None and rect.width() >= _MIN_SELECTION and rect.height() >= _MIN_SELECTION:
             self.selection_made.emit(rect)
         else:
-            self.update()
+            self._refresh()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
