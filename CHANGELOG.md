@@ -3,7 +3,41 @@
 All notable changes to Captura are documented here. This project follows
 [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
-## [1.1.5] — 2026-10-29
+## [1.1.6] — 2026-12-13
+
+The first release developed on Windows: a redesigned toolbar, a text bar, and
+three fixes to the editor. Windows is now the main target; macOS and Linux get
+the same changes.
+
+### Added
+- **New icon set.** Bold outlines that turn solid when a tool is active.
+- **Motion on every control.** Icons lift on hover, press down and spring back,
+  and the blue highlight slides to the tool you pick. Color chips get a ring
+  that eases in when selected; the custom-color chip is now a rainbow wheel so
+  it no longer looks like a sixth preset.
+- **Size control.** A dot icon showing the current size opens a vertical wedge
+  slider, thin to thick (1–16). The mouse wheel works on it too.
+- **Active objects.** With the select tool, a selected shape, line, arrow,
+  highlighter stroke or text is "active": the toolbar shows its color and size,
+  and changing either restyles it as one undo step.
+- **Text bar.** While the text tool is active or text is selected, a small bar
+  offers four fonts (Sans, Serif, Mono, Hand) and a size stepper.
+
+### Changed
+- Text is typed and edited only with the text tool. With the select tool it is
+  an object you can move, not edit.
+
+### Fixed
+- Switching tools left the text box focused, with its caret, highlight and
+  dashed frame still showing.
+- The inside of the selection flickered while dragging a region at fractional
+  display scaling (for example 125%).
+
+### Security
+- Includes the Pillow 13.0.0 update from 1.1.5, which was never published as its
+  own release.
+
+## [1.1.5] — 2026-10-29 (not released separately; shipped in 1.1.6)
 
 A security update. Nothing about how Captura behaves has changed.
 

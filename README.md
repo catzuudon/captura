@@ -15,7 +15,7 @@ Think Lightshot, but cleaner, faster, and smarter.
 
 - **Instant capture** — global hotkey freezes and dims the screen; drag to select with live dimensions
 - **Adjustable frame** — after selecting, drag any edge to resize or drag the inside to move the frame anywhere; nothing is final until you copy or save
-- **Annotation tools** — pen, line, arrow, rectangle, ellipse, inline text (scroll to resize while typing), highlighter; 8-color palette + custom, three stroke widths, full undo/redo, Delete removes selected marks
+- **Annotation tools** — pen, line, arrow, rectangle, ellipse, inline text, highlighter; color palette + a rainbow custom picker, a size slider, full undo/redo, Delete removes selected marks. Select a mark with the move tool and change its color or size; a small text bar sets the font (Sans, Serif, Mono, Hand) and size
 - **OCR** — one click extracts text from the capture (Tesseract, fully local); result appears inline with a copy button
 - **Fast output** — Enter or Ctrl+C copies the flattened image and closes everything; Save writes PNG/JPG; Escape cancels without a trace
 - **Settings** — compact panel from the tray: rebind the hotkey, default save folder, image format, OCR language, launch at login, optional update check. Every change applies and saves immediately; **Esc** closes the panel (while recording a shortcut, the first Esc cancels the recording instead)
@@ -115,7 +115,8 @@ app/
   overlay.py       dim overlay + region selector
   editor/
     editor.py      editor window over the captured region (resize/move frame)
-    toolbar.py     floating icon toolbar + color palette
+    toolbar.py     floating icon toolbar, color palette, size slider
+    textbar.py     font and size bar for text
     tools.py       annotation tool classes
     canvas.py      QGraphicsScene wrapper, undo stack
     ocr_panel.py   inline OCR result panel
