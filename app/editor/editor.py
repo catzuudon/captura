@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import QApplication, QFileDialog, QGraphicsView
 from app import ocr, platform as platform_setup, theme
 from app.editor.canvas import SYNTHETIC_INPUT, EditorScene, debug_log
 from app.editor.ocr_panel import OcrPanel
+from app.editor.textbar import TextBar
 from app.editor.toolbar import Toolbar
 from app.editor.tools import (
     ArrowTool,
@@ -109,6 +110,10 @@ class EditorWindow(QGraphicsView):
         self._toolbar.tool_selected.connect(self._set_tool)
         self._toolbar.color_changed.connect(self._set_color)
         self._toolbar.width_changed.connect(self._set_width)
+        self._text_bar = TextBar(self)
+        self._text_bar.font_chosen.connect(lambda key: self._scene.restyle_font(key=key))
+        self._text_bar.size_chosen.connect(lambda size: self._scene.restyle_font(size=size))
+        self._scene.style_context_changed.connect(self._sync_style_controls)
         self._toolbar.undo_requested.connect(self._scene.undo_stack.undo)
         self._toolbar.redo_requested.connect(self._scene.undo_stack.redo)
         self._toolbar.ocr_requested.connect(self.extract_text)
@@ -134,6 +139,7 @@ class EditorWindow(QGraphicsView):
         QTimer.singleShot(0, self.activateWindow)
         self._toolbar.dock_to(self.region_rect(), self._screen)
         self._toolbar.show()
+        self._sync_style_controls()
 
     def event(self, ev: QEvent) -> bool:
         if ev.type() == QEvent.Type.WindowActivate:
@@ -357,6 +363,7 @@ class EditorWindow(QGraphicsView):
         # Hide the toolbar (and OCR panel) while the frame moves/resizes so
         # they don't linger at the old position; re-anchored on release.
         self._toolbar.hide()
+        self._text_bar.hide()
         if self._ocr_panel.isVisible():
             self._ocr_panel.hide()
             self._ocr_was_visible = True
@@ -367,6 +374,7 @@ class EditorWindow(QGraphicsView):
         self._new_select_origin = None
         self._toolbar.dock_to(self.region_rect(), self._screen)
         self._toolbar.show()
+        self._sync_style_controls()
         if getattr(self, "_ocr_was_visible", False):
             self._dock_ocr_panel()
             self._ocr_panel.show()
@@ -381,9 +389,29 @@ class EditorWindow(QGraphicsView):
 
     def _set_color(self, color: QColor) -> None:
         self._scene.color = color
+        self._scene.restyle_color(color)  # also recolours the selected objects
 
     def _set_width(self, width: int) -> None:
         self._scene.stroke_width = width
+        self._scene.restyle_width(width)
+
+    def _sync_style_controls(self) -> None:
+        """Show the selected object's colour, size and font in the toolbars,
+        and show the text bar while text is being made or is selected."""
+        if not self._toolbar.isVisible():
+            return
+        color, width, font = self._scene.current_style()
+        self._toolbar.sync_style(color, width)
+        text_tool = isinstance(self._scene._tool, TextTool)
+        if font is not None:
+            self._text_bar.set_state(*font)
+        elif text_tool:
+            self._text_bar.set_state(self._scene.font_key, self._scene.font_size)
+        if text_tool or font is not None:
+            self._text_bar.dock_to(self._toolbar)
+            self._text_bar.appear()
+        else:
+            self._text_bar.hide()
 
     # -- OCR -----------------------------------------------------------------
 

@@ -34,3 +34,6 @@ notes/
 
 # Design-tool scratch (screenshots, lint records); never publish
 .hallmark/
+
+# brainstorm mockups (local only)
+.superpowers/

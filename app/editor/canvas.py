@@ -6,10 +6,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QImage, QPainter, QPixmap, QUndoCommand, QUndoStack
 from PyQt6.QtWidgets import (
+    QAbstractGraphicsShapeItem,
     QGraphicsItem,
+    QGraphicsLineItem,
     QGraphicsPathItem,
     QGraphicsScene,
     QGraphicsSceneMouseEvent,
@@ -18,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app import theme
-from app.editor.tools import Tool, TextTool
+from app.editor.tools import ArrowTool, TextTool, Tool, make_font
 
 _DEBUG = bool(os.environ.get("CAPTURA_DEBUG"))
 # Set by the selftest: synthetic QTest events don't move the physical cursor,
@@ -98,6 +100,68 @@ class MoveItemsCommand(QUndoCommand):
             item.setPos(old)
 
 
+def _snapshot(item: QGraphicsItem) -> dict:
+    """Everything a restyle can change on an item, so it can be undone."""
+    state: dict = {}
+    if isinstance(item, (QAbstractGraphicsShapeItem, QGraphicsLineItem)):
+        state["pen"] = item.pen()
+    if isinstance(item, QAbstractGraphicsShapeItem):
+        state["brush"] = item.brush()
+    if isinstance(item, QGraphicsPathItem):
+        state["path"] = item.path()
+    if isinstance(item, QGraphicsTextItem):
+        state["font"] = item.font()
+        state["color"] = item.defaultTextColor()
+        state["font_key"] = getattr(item, "captura_font", "sans")
+    return state
+
+
+def _restore(item: QGraphicsItem, state: dict) -> None:
+    if "pen" in state:
+        item.setPen(state["pen"])
+    if "brush" in state:
+        item.setBrush(state["brush"])
+    if "path" in state:
+        item.setPath(state["path"])
+    if "font" in state:
+        item.setFont(state["font"])
+        item.setDefaultTextColor(state["color"])
+        item.captura_font = state["font_key"]
+
+
+class StyleCommand(QUndoCommand):
+    """Undoable colour / size / font change on one or more annotations.
+    Consecutive changes to the same items merge, so dragging the size slider
+    is one undo step, not sixteen."""
+
+    ID = 0x5379
+
+    def __init__(self, items: list[QGraphicsItem], before: list[dict], after: list[dict], kind: str) -> None:
+        super().__init__("restyle")
+        self._items, self._before, self._after, self._kind = items, before, after, kind
+        self._first = True
+
+    def id(self) -> int:
+        return self.ID
+
+    def redo(self) -> None:
+        if self._first:
+            self._first = False
+            return
+        for item, state in zip(self._items, self._after):
+            _restore(item, state)
+
+    def undo(self) -> None:
+        for item, state in zip(self._items, self._before):
+            _restore(item, state)
+
+    def mergeWith(self, other: QUndoCommand) -> bool:
+        if not isinstance(other, StyleCommand) or other._kind != self._kind or other._items != self._items:
+            return False
+        self._after = other._after
+        return True
+
+
 class EditorScene(QGraphicsScene):
     """Frozen full-screen capture as background. The scene covers the whole
     screen (screen-local logical coords, identity-mapped to the fullscreen
@@ -105,6 +169,9 @@ class EditorScene(QGraphicsScene):
     moving the frame only changes ``region`` — never any window geometry,
     which macOS refuses to apply reliably during live drags. Every
     annotation is a QGraphicsItem."""
+
+    # Selection / focus / tool changed: the toolbars should re-read the style.
+    style_context_changed = pyqtSignal()
 
     def __init__(self, full_image: QImage, scale: float, region: QRectF) -> None:
         super().__init__()
@@ -123,9 +190,12 @@ class EditorScene(QGraphicsScene):
         self.color = QColor(theme.DEFAULT_COLOR)
         self.stroke_width = 4
         self.font_size = 16
+        self.font_key = "sans"
         self._tool: Tool | None = None
         self._move_origins: dict[QGraphicsItem, QPointF] = {}
         self.focusItemChanged.connect(self._on_focus_changed)
+        self.selectionChanged.connect(self.style_context_changed)
+        self.focusItemChanged.connect(lambda *_: self.style_context_changed.emit())
 
     @property
     def original_image(self) -> QImage:
@@ -149,13 +219,26 @@ class EditorScene(QGraphicsScene):
         """None means the select/move tool (default scene behaviour)."""
         if self._tool is not None:
             self._tool.cancel(self)  # never leave an orphaned in-progress item
+        self.end_text_editing()
         self._tool = tool
         selectable = tool is None
         for item in self.annotations:
             item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, selectable)
             item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, selectable)
+            self._set_text_mode(item)
         if not selectable:
             self.clearSelection()
+        self.style_context_changed.emit()
+
+    def _set_text_mode(self, item: QGraphicsItem) -> None:
+        """Text is typed and edited only with the text tool. With the select
+        tool it is an object like any other: it can be moved, not edited."""
+        if isinstance(item, QGraphicsTextItem):
+            editing = isinstance(self._tool, TextTool)
+            item.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextEditorInteraction if editing
+                else Qt.TextInteractionFlag.NoTextInteraction
+            )
 
     def commit_item(self, item: QGraphicsItem) -> None:
         """Push an undo entry for an item the active tool just finished."""
@@ -172,6 +255,7 @@ class EditorScene(QGraphicsScene):
         selectable = self._tool is None
         item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, selectable)
         item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, selectable)
+        self._set_text_mode(item)
         self.annotations.append(item)
         self.undo_stack.push(AddItemCommand(self, item))
 
@@ -186,6 +270,112 @@ class EditorScene(QGraphicsScene):
             return False
         self.undo_stack.push(DeleteItemsCommand(self, items))
         return True
+
+    # -- restyling the active objects ----------------------------------------
+
+    def style_targets(self) -> list[QGraphicsItem]:
+        """Objects the colour / size / font controls act on: the selected
+        annotations plus the text box being typed in."""
+        targets = [i for i in self.selectedItems() if i in self.annotations]
+        focus = self.focusItem()
+        if isinstance(focus, QGraphicsTextItem) and focus not in targets:
+            targets.append(focus)
+        return targets
+
+    def text_targets(self) -> list[QGraphicsTextItem]:
+        return [i for i in self.style_targets() if isinstance(i, QGraphicsTextItem)]
+
+    def _restyle(self, items: list[QGraphicsItem], mutate, kind: str) -> None:
+        if not items:
+            return
+        before = [_snapshot(i) for i in items]
+        for item in items:
+            mutate(item)
+        after = [_snapshot(i) for i in items]
+        # A text box still being typed isn't an annotation yet: no undo entry.
+        done = [(i, b, a) for i, b, a in zip(items, before, after) if i in self.annotations]
+        if done:
+            self.undo_stack.push(
+                StyleCommand([d[0] for d in done], [d[1] for d in done], [d[2] for d in done], kind)
+            )
+        self.style_context_changed.emit()
+
+    def restyle_color(self, color: QColor) -> None:
+        def mutate(item: QGraphicsItem) -> None:
+            if isinstance(item, QGraphicsTextItem):
+                item.setDefaultTextColor(color)
+                return
+            if not isinstance(item, (QAbstractGraphicsShapeItem, QGraphicsLineItem)):
+                return
+            pen = item.pen()
+            fill = QColor(color)
+            if getattr(item, "captura_kind", "") == "highlighter":
+                fill.setAlpha(110)
+            pen.setColor(fill)
+            item.setPen(pen)
+            if getattr(item, "captura_kind", "") == "arrow":
+                item.setBrush(color)
+        self._restyle(self.style_targets(), mutate, "color")
+
+    def restyle_width(self, width: int) -> None:
+        def mutate(item: QGraphicsItem) -> None:
+            if not isinstance(item, (QAbstractGraphicsShapeItem, QGraphicsLineItem)):
+                return  # text size is set in the text bar
+            kind = getattr(item, "captura_kind", "")
+            pen = item.pen()
+            pen.setWidthF(width * 3.5 if kind == "highlighter" else width)
+            item.setPen(pen)
+            if kind == "arrow" and hasattr(item, "arrow_points"):
+                start, end = item.arrow_points
+                item.setPath(ArrowTool._arrow_path(start, end, float(width)))
+        self._restyle(self.style_targets(), mutate, "width")
+
+    def restyle_font(self, key: str | None = None, size: int | None = None) -> None:
+        if key is not None:
+            self.font_key = key
+        if size is not None:
+            self.font_size = size
+
+        def mutate(item: QGraphicsItem) -> None:
+            if isinstance(item, QGraphicsTextItem):
+                new_key = key or getattr(item, "captura_font", "sans")
+                new_size = size or item.font().pointSize()
+                item.setFont(make_font(new_key, new_size))
+                item.captura_font = new_key
+        self._restyle(self.text_targets(), mutate, "font")
+        self.style_context_changed.emit()
+
+    def current_style(self) -> tuple[QColor | None, int | None, tuple[str, int] | None]:
+        """Colour, stroke size and (font key, size) of the first active
+        object, so the toolbars can show what is selected."""
+        color = width = font = None
+        for item in self.style_targets():
+            if isinstance(item, QGraphicsTextItem):
+                if font is None:
+                    font = (getattr(item, "captura_font", "sans"), item.font().pointSize())
+                if color is None:
+                    color = item.defaultTextColor()
+            elif isinstance(item, (QAbstractGraphicsShapeItem, QGraphicsLineItem)):
+                pen = item.pen()
+                kind = getattr(item, "captura_kind", "")
+                if color is None:
+                    color = QColor(pen.color())
+                    color.setAlpha(255)
+                if width is None:
+                    w = pen.widthF() / 3.5 if kind == "highlighter" else pen.widthF()
+                    width = max(1, round(w))
+        return color, width, font
+
+    def end_text_editing(self) -> None:
+        """Finish the text being typed: drop its highlight, caret and dashed
+        frame. Losing focus commits it (or discards it if empty)."""
+        focus = self.focusItem()
+        if isinstance(focus, QGraphicsTextItem):
+            cursor = focus.textCursor()
+            cursor.clearSelection()
+            focus.setTextCursor(cursor)
+            focus.clearFocus()
+        self.setFocusItem(None)
 
     def refocus_pending_text(self) -> None:
         """Give the caret back to an uncommitted text item after the window
@@ -300,12 +490,8 @@ class EditorScene(QGraphicsScene):
         # Scrolling while a text item is being edited adjusts its font size.
         focus = self.focusItem()
         if isinstance(focus, QGraphicsTextItem):
-            font = focus.font()
             delta = 1 if event.delta() > 0 else -1
-            size = max(6, min(96, font.pointSize() + delta))
-            font.setPointSize(size)
-            focus.setFont(font)
-            self.font_size = size
+            self.restyle_font(size=max(6, min(96, focus.font().pointSize() + delta)))
             event.accept()
             return
         super().wheelEvent(event)

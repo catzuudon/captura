@@ -24,6 +24,24 @@ _MIN_DRAG = 2.0  # logical px below which a drag is discarded as a slip
 _MAX_FIRST_JUMP = 150.0
 
 
+# The only fonts text can use: four generic looks, each with fallbacks so it
+# resolves on Windows, macOS and Linux. Order = order in the text bar.
+TEXT_FONTS: dict[str, tuple[str, list[str]]] = {
+    "sans": ("Sans", ["Segoe UI", "Helvetica Neue", "Arial", "sans-serif"]),
+    "serif": ("Serif", ["Georgia", "Times New Roman", "serif"]),
+    "mono": ("Mono", ["Consolas", "Menlo", "Courier New", "monospace"]),
+    "hand": ("Hand", ["Segoe Print", "Bradley Hand", "Comic Sans MS", "cursive"]),
+}
+TEXT_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 72, 96]
+
+
+def make_font(key: str, size: int) -> QFont:
+    font = QFont()
+    font.setFamilies(TEXT_FONTS.get(key, TEXT_FONTS["sans"])[1])
+    font.setPointSize(size)
+    return font
+
+
 def _pen(scene: EditorScene) -> QPen:
     pen = QPen(scene.color, scene.stroke_width)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -118,6 +136,7 @@ class HighlighterTool(PenTool):
         pen.setCapStyle(Qt.PenCapStyle.FlatCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         self._item.setPen(pen)
+        self._item.captura_kind = "highlighter"  # restyling keeps its look
 
 
 class _DragTool(Tool):
@@ -183,10 +202,12 @@ class ArrowTool(_DragTool):
         item.setPen(_pen(scene))
         item.setBrush(scene.color)
         scene.addItem(item)
+        item.captura_kind = "arrow"
         self._item = item
 
     def _update(self, pos: QPointF) -> None:
         if isinstance(self._item, QGraphicsPathItem):
+            self._item.arrow_points = (QPointF(self._origin), QPointF(pos))
             self._item.setPath(self._arrow_path(self._origin, pos, self._item.pen().widthF()))
 
     @staticmethod
@@ -244,9 +265,8 @@ class TextTool(Tool):
 
     def press(self, scene: EditorScene, pos: QPointF) -> None:
         item = QGraphicsTextItem()
-        font = QFont()
-        font.setPointSize(scene.font_size)
-        item.setFont(font)
+        item.setFont(make_font(scene.font_key, scene.font_size))
+        item.captura_font = scene.font_key
         item.setDefaultTextColor(scene.color)
         item.setPos(pos)
         item.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
